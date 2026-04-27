@@ -12,15 +12,11 @@ p_edge = 10 / N
 
 tau_I = 10
 gamma = 1 / tau_I
-p_rec = 1 - np.exp(-gamma)
 
 # FIXED R0
 R0_target = 5
 
-# expected mean degree (no randomness)
 k_mean = p_edge * (N - 1)
-
-# compute beta from R0
 beta = R0_target * gamma / k_mean
 
 print("Using fixed R0 =", R0_target)
@@ -98,7 +94,7 @@ def run_gillespie(alpha_val, anti_vax_frac):
         infection_list = []
         vaccination_rates = []
         vaccination_nodes = []
-        recovery_candidates = []
+        recovery_nodes = []
 
         global_i = global_I / N
 
@@ -130,14 +126,17 @@ def run_gillespie(alpha_val, anti_vax_frac):
 
                     if abs(denom) > 1e-12:
                         pj = (U_nn - U_vn) / denom
-                        
-                        pj = max(0.0, min(1.0, pj))
+                        pj = max(0.0, min(1.0, pj))  # clamp
+
                         vaccination_rates.append(pj)
                         vaccination_nodes.append(node)
 
             elif state[node] == "I":
-                if t - infection_time[node] >= tau_I:
-                    recovery_candidates.append(node)
+                recovery_nodes.append(node)
+
+        # ======================
+        # RATES
+        # ======================
 
         if infection_list:
             inf_rates = np.array([beta * k for (_, k) in infection_list])
@@ -151,7 +150,13 @@ def run_gillespie(alpha_val, anti_vax_frac):
         else:
             rate_vac = 0
 
-        rate_total = rate_inf + rate_vac
+        if recovery_nodes:
+            rec_rates = np.full(len(recovery_nodes), gamma)
+            rate_rec = rec_rates.sum()
+        else:
+            rate_rec = 0
+
+        rate_total = rate_inf + rate_vac + rate_rec
 
         if rate_total == 0:
             break
@@ -161,8 +166,11 @@ def run_gillespie(alpha_val, anti_vax_frac):
 
         r = np.random.rand() * rate_total
 
-        if r < rate_inf:
+        # ======================
+        # EVENT SELECTION
+        # ======================
 
+        if r < rate_inf:
             cum = np.cumsum(inf_rates)
             idx = np.searchsorted(cum, r)
             node = infection_list[idx][0]
@@ -175,8 +183,7 @@ def run_gillespie(alpha_val, anti_vax_frac):
                 for nbr in neighbors[node]:
                     infected_count[nbr] += 1
 
-        else:
-
+        elif r < rate_inf + rate_vac:
             r2 = r - rate_inf
             cum = np.cumsum(vac_rates)
             idx = np.searchsorted(cum, r2)
@@ -189,16 +196,19 @@ def run_gillespie(alpha_val, anti_vax_frac):
                 for nbr in neighbors[node]:
                     protected_count[nbr] += 1
 
-        for node in recovery_candidates:
-            if random.random() < p_rec:
+        else:
+            r3 = r - rate_inf - rate_vac
+            cum = np.cumsum(rec_rates)
+            idx = np.searchsorted(cum, r3)
+            node = recovery_nodes[idx]
 
+            if state[node] == "I":
                 state[node] = "R"
                 global_I -= 1
                 global_R += 1
 
                 for nbr in neighbors[node]:
                     infected_count[nbr] -= 1
-                    protected_count[nbr] += 1
 
         time_hist.append(t)
         I_hist.append(global_I / N)
@@ -212,12 +222,12 @@ def run_gillespie(alpha_val, anti_vax_frac):
 # ==============================
 
 anti_vax_range = np.linspace(0, 1, 12)
-runs_per_q = 5
+runs_per_q = 30
 
-V_inf_alpha0 = []
-V_inf_alpha1 = []
-I_inf_alpha0 = []
-I_inf_alpha1 = []
+V_inf_alpha0, V_std_alpha0 = [], []
+V_inf_alpha1, V_std_alpha1 = [], []
+I_inf_alpha0, I_std_alpha0 = [], []
+I_inf_alpha1, I_std_alpha1 = [], []
 
 print("Running simulation with fixed R0...")
 
@@ -239,9 +249,16 @@ for q in anti_vax_range:
         I1_runs.append(compute_I_inf(t, I))
 
     V_inf_alpha0.append(np.mean(V0_runs))
+    V_std_alpha0.append(np.std(V0_runs))
+
     I_inf_alpha0.append(np.mean(I0_runs))
+    I_std_alpha0.append(np.std(I0_runs))
+
     V_inf_alpha1.append(np.mean(V1_runs))
+    V_std_alpha1.append(np.std(V1_runs))
+
     I_inf_alpha1.append(np.mean(I1_runs))
+    I_std_alpha1.append(np.std(I1_runs))
 
 
 # ==============================
@@ -250,17 +267,53 @@ for q in anti_vax_range:
 
 fig, axs = plt.subplots(1, 2, figsize=(14,5))
 
-axs[0].plot(anti_vax_range, V_inf_alpha0, label="alpha=0")
-axs[0].plot(anti_vax_range, V_inf_alpha1, label="alpha=1")
+# Colors (consistent)
+c0 = 'tab:blue'
+c1 = 'tab:orange'
+
+# V_inf
+axs[0].plot(anti_vax_range, V_inf_alpha0, label="alpha=0", color=c0)
+axs[0].plot(anti_vax_range, V_inf_alpha1, label="alpha=1", color=c1)
+
+axs[0].plot(anti_vax_range, np.array(V_inf_alpha0) + np.array(V_std_alpha0),
+            linestyle='dotted', color=c0, alpha=0.5)
+axs[0].plot(anti_vax_range, np.array(V_inf_alpha0) - np.array(V_std_alpha0),
+            linestyle='dotted', color=c0, alpha=0.5)
+
+axs[0].plot(anti_vax_range, np.array(V_inf_alpha1) + np.array(V_std_alpha1),
+            linestyle='dotted', color=c1, alpha=0.5)
+axs[0].plot(anti_vax_range, np.array(V_inf_alpha1) - np.array(V_std_alpha1),
+            linestyle='dotted', color=c1, alpha=0.5)
+
 axs[0].set_title("V_inf vs Anti-vax fraction")
 axs[0].legend()
 axs[0].grid(True)
 
-axs[1].plot(anti_vax_range, I_inf_alpha0, label="alpha=0")
-axs[1].plot(anti_vax_range, I_inf_alpha1, label="alpha=1")
+
+# I_inf
+axs[1].plot(anti_vax_range, I_inf_alpha0, label="alpha=0", color=c0)
+axs[1].plot(anti_vax_range, I_inf_alpha1, label="alpha=1", color=c1)
+
+axs[1].plot(anti_vax_range, np.array(I_inf_alpha0) + np.array(I_std_alpha0),
+            linestyle='dotted', color=c0, alpha=0.5)
+axs[1].plot(anti_vax_range, np.array(I_inf_alpha0) - np.array(I_std_alpha0),
+            linestyle='dotted', color=c0, alpha=0.5)
+
+axs[1].plot(anti_vax_range, np.array(I_inf_alpha1) + np.array(I_std_alpha1),
+            linestyle='dotted', color=c1, alpha=0.5)
+axs[1].plot(anti_vax_range, np.array(I_inf_alpha1) - np.array(I_std_alpha1),
+            linestyle='dotted', color=c1, alpha=0.5)
+
 axs[1].set_title("I_inf vs Anti-vax fraction")
 axs[1].legend()
 axs[1].grid(True)
 
 plt.tight_layout()
 plt.show()
+
+
+# optimize code
+# check if there is command for seed realization
+
+# plot distrbution graphs. for a q (let's say around 0.2) check the prob distribution for alpha =0,1 in both graphs. check does it form bell curve or bimodal
+# do for 2 values of Ro- 2,5. and for each Ro run different realizations - 30,50
